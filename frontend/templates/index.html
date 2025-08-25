@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Bus Route Design Tool</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.7.1/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js"></script>
+    <style>
+        html, body { height: 100%; margin: 0; padding: 0; }
+        #map { height: calc(100% - 80px); width: 100%; }
+        .control-panel {
+            height: 80px;
+            padding: 10px;
+            background: #f2f2f2;
+            border-bottom: 1px solid #ccc;
+            box-sizing: border-box;
+        }
+        .legend {
+            padding: 6px 8px;
+            font: 14px/16px Arial, Helvetica, sans-serif;
+            background: white;
+            background: rgba(255,255,255,0.8);
+            box-shadow: 0 0 15px rgba(0,0,0,0.2);
+            border-radius: 5px;
+        }
+        .legend i {
+            width: 18px;
+            height: 18px;
+            float: left;
+            margin-right: 8px;
+            opacity: 0.7;
+        }
+    </style>
+</head>
+<body>
+
+<div class="control-panel">
+    <label for="start-poi">Start:</label>
+    <select id="start-poi"></select>
+
+    <label for="end-poi">End:</label>
+    <select id="end-poi"></select>
+
+    <button id="generate-route">Generate Suggested Route</button>
+</div>
+<div id="map"></div>
+
+<script>
+    // 1. Initialize the map
+    var map = L.map('map').setView([28.6139, 77.2090], 11); // Centered on Delhi
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(map);
+
+    // Cache for layers
+    var busStopsLayer;
+    var poisLayer;
+    var generatedRouteLayer;
+
+    // 2. Define custom icons
+    var busStopIcon = L.icon({
+        iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-blue.png',
+        iconSize: [15, 25],
+        iconAnchor: [7, 25],
+        popupAnchor: [1, -34],
+    });
+
+    var poiIcon = L.icon({
+        iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-green.png',
+        iconSize: [15, 25],
+        iconAnchor: [7, 25],
+        popupAnchor: [1, -34],
+    });
+
+    // 3. Fetch data from our backend and display it
+    fetch('/api/data')
+        .then(response => response.json())
+        .then(data => {
+            const poisData = JSON.parse(data.pois);
+
+            // Add Bus Stops to map
+            busStopsLayer = L.geoJSON(JSON.parse(data.bus_stops), {
+                pointToLayer: function (feature, latlng) {
+                    return L.marker(latlng, {icon: busStopIcon});
+                },
+                onEachFeature: function (feature, layer) {
+                    if (feature.properties && feature.properties.name) {
+                        layer.bindPopup(feature.properties.name);
+                    }
+                }
+            }).addTo(map);
+
+            // Add Points of Interest to map
+            poisLayer = L.geoJSON(poisData, {
+                 pointToLayer: function (feature, latlng) {
+                    return L.marker(latlng, {icon: poiIcon});
+                },
+                onEachFeature: function (feature, layer) {
+                    if (feature.properties && feature.properties.name) {
+                        layer.bindPopup(feature.properties.name);
+                    }
+                }
+            }).addTo(map);
+
+            // Populate the dropdowns
+            const startSelect = document.getElementById('start-poi');
+            const endSelect = document.getElementById('end-poi');
+            poisData.features.forEach(feature => {
+                if (feature.properties.name) {
+                    // CORRECTED: Use feature.properties.id which is reliable in the GeoJSON
+                    const option1 = new Option(feature.properties.name, feature.id);
+                    const option2 = new Option(feature.properties.name, feature.id);
+                    startSelect.add(option1);
+                    endSelect.add(option2);
+                }
+            });
+        });
+
+    // 4. Add a legend
+    var legend = L.control({position: 'bottomright'});
+    legend.onAdd = function (map) {
+        var div = L.DomUtil.create('div', 'info legend'),
+            labels = ['<strong>Legend</strong>'],
+            categories = {
+                "Bus Stops": busStopIcon.options.iconUrl,
+                "Points of Interest": poiIcon.options.iconUrl
+            };
+
+        for (var key in categories) {
+            div.innerHTML += 
+            labels.push(
+                '<i style="background-image: url(' + categories[key] + '); background-repeat: no-repeat; background-size: contain;"></i> ' + key
+            );
+        }
+        div.innerHTML = labels.join('<br>');
+        return div;
+    };
+    legend.addTo(map);
+
+    // 5. Event listener for the route generation button
+    document.getElementById('generate-route').addEventListener('click', function() {
+        const startId = document.getElementById('start-poi').value;
+        const endId = document.getElementById('end-poi').value;
+
+        if (startId === endId) {
+            alert("Please select different start and end points.");
+            return;
+        }
+
+        // Show some loading feedback if you want
+        document.getElementById('generate-route').textContent = 'Generating...';
+
+        fetch('/api/generate_route', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                start_poi_id: startId,
+                end_poi_id: endId,
+            }),
+        })
+        .then(response => {
+            if (!response.ok) {
+                // If we get an error response (like 400 for no path)
+                return response.json().then(err => { throw new Error(err.error || 'Server error'); });
+            }
+            return response.json();
+        })
+        .then(routeCoords => {
+            // If there's an old route, remove it
+            if (generatedRouteLayer) {
+                map.removeLayer(generatedRouteLayer);
+            }
+
+            // Draw the new route
+            generatedRouteLayer = L.polyline(routeCoords, {color: 'red', weight: 5}).addTo(map);
+
+            // Zoom the map to the route
+            map.fitBounds(generatedRouteLayer.getBounds());
+            
+            document.getElementById('generate-route').textContent = 'Generate Suggested Route';
+        })
+        .catch(error => {
+            console.error('Error generating route:', error);
+            alert('Could not generate route: ' + error.message);
+            document.getElementById('generate-route').textContent = 'Generate Suggested Route';
+        });
+    });
+
+</script>
+
+</body>
+</html>
