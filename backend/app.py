@@ -6,6 +6,11 @@ import os
 import pickle
 import pandas as pd
 
+# Add for clustering
+from sklearn.cluster import KMeans
+import numpy as np
+from datetime import datetime, timedelta
+
 app = Flask(__name__, template_folder='../frontend/templates')
 
 # --- Cache Invalidation ---
@@ -163,6 +168,111 @@ def generate_route():
     except nx.NetworkXNoPath:
         return jsonify({"error": "No path could be found between the selected points."}), 400
 
+@app.route('/api/allocate_buses', methods=['POST'])
+def allocate_buses():
+    data = request.get_json()
+    num_buses = int(data.get('num_buses', 60))
+
+    combined = pd.concat([
+        pois[['geometry']],
+        bus_stops[['geometry']]
+    ], ignore_index=True)
+    combined_points = combined[combined.geometry.geom_type == 'Point']
+    coords = np.array([[geom.y, geom.x] for geom in combined_points.geometry])
+
+    num_clusters = min(num_buses, len(coords))
+    if num_clusters < 1:
+        return jsonify({"routes": []})
+
+    kmeans = KMeans(n_clusters=num_clusters, random_state=42, n_init=10)
+    labels = kmeans.fit_predict(coords)
+
+    routes = []
+    for cluster_id in range(num_clusters):
+        cluster_indices = np.where(labels == cluster_id)[0]
+        if len(cluster_indices) < 2:
+            continue
+
+        cluster_coords = coords[cluster_indices]
+        cluster_nodes = [
+            ox.distance.nearest_nodes(G, lon, lat)
+            for lat, lon in cluster_coords
+        ]
+        route = []
+        for i in range(len(cluster_nodes) - 1):
+            try:
+                path = nx.shortest_path(G, cluster_nodes[i], cluster_nodes[i+1], weight='hybrid_weight')
+                route.extend(path if i == 0 else path[1:])
+            except nx.NetworkXNoPath:
+                continue
+        route_coords = [[G.nodes[n]['y'], G.nodes[n]['x']] for n in route]
+        routes.append({
+            "bus_id": cluster_id,
+            "route": route_coords
+        })
+
+    return jsonify({"routes": routes})
+
+@app.route('/api/schedule_buses', methods=['POST'])
+def schedule_buses():
+    """
+    Schedule buses based on crowded areas (density of POIs/bus stops).
+    Returns a list of bus schedules with route and timing info.
+    """
+    data = request.get_json()
+    num_buses = int(data.get('num_buses', 60))
+    start_time_str = data.get('start_time', '06:00')
+    interval_minutes = int(data.get('interval_minutes', 20))
+
+    # Only use Point geometries for clustering
+    combined = pd.concat([
+        pois[['geometry']],
+        bus_stops[['geometry']]
+    ], ignore_index=True)
+    combined_points = combined[combined.geometry.geom_type == 'Point']
+    coords = np.array([[geom.y, geom.x] for geom in combined_points.geometry])
+
+    if len(coords) < num_buses:
+        return jsonify({"schedules": []})
+
+    # Cluster the points into num_buses clusters (crowded areas)
+    kmeans = KMeans(n_clusters=num_buses, random_state=42, n_init=10)
+    labels = kmeans.fit_predict(coords)
+
+    schedules = []
+    for cluster_id in range(num_buses):
+        cluster_indices = np.where(labels == cluster_id)[0]
+        if len(cluster_indices) < 2:
+            continue
+
+        cluster_coords = coords[cluster_indices]
+        cluster_nodes = [
+            ox.distance.nearest_nodes(G, lon, lat)
+            for lat, lon in cluster_coords
+        ]
+        route = []
+        for i in range(len(cluster_nodes) - 1):
+            try:
+                path = nx.shortest_path(G, cluster_nodes[i], cluster_nodes[i+1], weight='hybrid_weight')
+                route.extend(path if i == 0 else path[1:])
+            except nx.NetworkXNoPath:
+                continue
+        route_coords = [[G.nodes[n]['y'], G.nodes[n]['x']] for n in route]
+
+        # Schedule times for this bus
+        start_time = datetime.strptime(start_time_str, "%H:%M")
+        times = []
+        for j in range(10):  # 10 trips per bus for the day
+            trip_time = (start_time + timedelta(minutes=j * interval_minutes)).strftime("%H:%M")
+            times.append(trip_time)
+
+        schedules.append({
+            "bus_id": cluster_id,
+            "route": route_coords,
+            "times": times
+        })
+
+    return jsonify({"schedules": schedules})
 
 if __name__ == '__main__':
     app.run(debug=True)

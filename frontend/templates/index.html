@@ -8,9 +8,9 @@
     <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js"></script>
     <style>
         html, body { height: 100%; margin: 0; padding: 0; }
-        #map { height: calc(100% - 80px); width: 100%; }
+        #map { height: calc(100% - 120px); width: 100%; }
         .control-panel {
-            height: 80px;
+            height: 120px;
             padding: 10px;
             background: #f2f2f2;
             border-bottom: 1px solid #ccc;
@@ -31,6 +31,14 @@
             margin-right: 8px;
             opacity: 0.7;
         }
+        .bus-route-legend {
+            display: inline-block;
+            width: 18px;
+            height: 6px;
+            background: orange;
+            margin-right: 8px;
+            vertical-align: middle;
+        }
     </style>
 </head>
 <body>
@@ -43,8 +51,29 @@
     <select id="end-poi"></select>
 
     <button id="generate-route">Generate Suggested Route</button>
+    <hr style="margin: 10px 0;">
+    <label for="num-buses">Number of Buses:</label>
+    <input type="number" id="num-buses" value="60" min="1" max="200" style="width:60px;">
+    <button id="allocate-buses">Allocate Buses & Show Routes</button>
+    <button id="show-schedule-tab">Show Bus Schedule</button>
 </div>
 <div id="map"></div>
+
+<!-- Bus Schedule Tab -->
+<div id="bus-schedule-tab" style="display:none; position:absolute; top:130px; left:10px; background:white; border:1px solid #ccc; padding:10px; max-height:400px; overflow:auto; z-index:1000;">
+    <button id="close-schedule-tab" style="float:right;">Close</button>
+    <h3>Bus Schedules</h3>
+    <table id="bus-schedule-table" border="1" cellpadding="4" style="width:100%; font-size:14px;">
+        <thead>
+            <tr>
+                <th>Bus ID</th>
+                <th>Times</th>
+                <th>Show Route</th>
+            </tr>
+        </thead>
+        <tbody></tbody>
+    </table>
+</div>
 
 <script>
     // 1. Initialize the map
@@ -57,6 +86,7 @@
     var busStopsLayer;
     var poisLayer;
     var generatedRouteLayer;
+    var allocatedBusRoutes = [];
 
     // 2. Define custom icons
     var busStopIcon = L.icon({
@@ -133,6 +163,8 @@
                 '<i style="background-image: url(' + categories[key] + '); background-repeat: no-repeat; background-size: contain;"></i> ' + key
             );
         }
+        // Add bus route legend
+        labels.push('<span class="bus-route-legend"></span> Allocated Bus Route');
         div.innerHTML = labels.join('<br>');
         return div;
     };
@@ -189,7 +221,121 @@
         });
     });
 
-</script>
+    // 6. Event listener for bus allocation and route display
+    document.getElementById('allocate-buses').addEventListener('click', function() {
+        // Remove previous allocated bus routes
+        allocatedBusRoutes.forEach(function(layer) {
+            map.removeLayer(layer);
+        });
+        allocatedBusRoutes = [];
 
+        const numBuses = parseInt(document.getElementById('num-buses').value) || 60;
+        document.getElementById('allocate-buses').textContent = 'Allocating...';
+
+        fetch('/api/allocate_buses', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                num_buses: numBuses
+            }),
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (!data.routes || data.routes.length === 0) {
+                alert('No bus routes could be allocated.');
+                document.getElementById('allocate-buses').textContent = 'Allocate Buses & Show Routes';
+                return;
+            }
+            // Show each bus route in a different color (cycling through a palette)
+            const colors = [
+                'orange', 'blue', 'green', 'purple', 'brown', 'magenta', 'cyan', 'black', 'teal', 'navy'
+            ];
+            data.routes.forEach(function(routeObj, idx) {
+                if (routeObj.route && routeObj.route.length > 1) {
+                    var color = colors[idx % colors.length];
+                    var polyline = L.polyline(routeObj.route, {color: color, weight: 4, opacity: 0.7}).addTo(map);
+                    polyline.bindPopup('Bus ID: ' + routeObj.bus_id);
+                    allocatedBusRoutes.push(polyline);
+                }
+            });
+            // Optionally fit map to all bus routes
+            var allCoords = [];
+            data.routes.forEach(function(routeObj) {
+                if (routeObj.route) {
+                    allCoords = allCoords.concat(routeObj.route);
+                }
+            });
+            if (allCoords.length > 0) {
+                map.fitBounds(allCoords);
+            }
+            document.getElementById('allocate-buses').textContent = 'Allocate Buses & Show Routes';
+        })
+        .catch(error => {
+            console.error('Error allocating buses:', error);
+            alert('Could not allocate buses: ' + error.message);
+            document.getElementById('allocate-buses').textContent = 'Allocate Buses & Show Routes';
+        });
+    });
+
+    // Show/Hide schedule tab
+    document.getElementById('show-schedule-tab').addEventListener('click', function() {
+        document.getElementById('bus-schedule-tab').style.display = 'block';
+        fetchBusSchedules();
+    });
+    document.getElementById('close-schedule-tab').addEventListener('click', function() {
+        document.getElementById('bus-schedule-tab').style.display = 'none';
+    });
+
+    function fetchBusSchedules() {
+        const numBuses = parseInt(document.getElementById('num-buses').value) || 60;
+        fetch('/api/schedule_buses', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                num_buses: numBuses,
+                start_time: "06:00",
+                interval_minutes: 20
+            }),
+        })
+        .then(response => response.json())
+        .then(data => {
+            const tbody = document.getElementById('bus-schedule-table').querySelector('tbody');
+            tbody.innerHTML = '';
+            if (!data.schedules || data.schedules.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="3">No schedules available.</td></tr>';
+                return;
+            }
+            data.schedules.forEach(function(bus) {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>${bus.bus_id}</td>
+                    <td>${bus.times.join(', ')}</td>
+                    <td><button onclick="showBusRoute(${bus.bus_id})">Show</button></td>
+                `;
+                tbody.appendChild(tr);
+
+                // Store route in window for quick access
+                window['bus_route_' + bus.bus_id] = bus.route;
+            });
+        });
+    }
+
+    // Show route for a bus from the schedule tab
+    window.showBusRoute = function(bus_id) {
+        // Remove previous allocated bus routes
+        allocatedBusRoutes.forEach(function(layer) {
+            map.removeLayer(layer);
+        });
+        allocatedBusRoutes = [];
+        const route = window['bus_route_' + bus_id];
+        if (route && route.length > 1) {
+            var polyline = L.polyline(route, {color: 'orange', weight: 5, opacity: 0.9}).addTo(map);
+            allocatedBusRoutes.push(polyline);
+            map.fitBounds(polyline.getBounds());
+        }
+    }
+</script>
 </body>
 </html>
