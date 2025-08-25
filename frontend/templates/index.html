@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+<!-- <!DOCTYPE html>
 <html>
 <head>
     <title>Bus Route Design Tool</title>
@@ -8,7 +8,14 @@
     <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js"></script>
     <style>
         html, body { height: 100%; margin: 0; padding: 0; }
-        #map { height: calc(100% - 80px); width: 100%; }
+        #map { height: calc(100% - 160px); width: 100%; }
+        #route-details {
+            margin-top: 0;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+            border-radius: 0 0 8px 8px;
+            color: #222;
+            min-height: 60px;
+        }
         .control-panel {
             height: 80px;
             padding: 10px;
@@ -44,7 +51,13 @@
 
     <button id="generate-route">Generate Suggested Route</button>
 </div>
+
 <div id="map"></div>
+
+<div id="route-details" style="padding:16px; background:#fff; border-top:1px solid #ccc; font-family:Arial,Helvetica,sans-serif;">
+    <h3>Route Details</h3>
+    <div id="details-content">No route generated yet.</div>
+</div>
 
 <script>
     // 1. Initialize the map
@@ -168,18 +181,26 @@
             }
             return response.json();
         })
-        .then(routeCoords => {
+        .then(result => {
             // If there's an old route, remove it
             if (generatedRouteLayer) {
                 map.removeLayer(generatedRouteLayer);
             }
 
             // Draw the new route
-            generatedRouteLayer = L.polyline(routeCoords, {color: 'red', weight: 5}).addTo(map);
+            generatedRouteLayer = L.polyline(result.route_coords, {color: 'red', weight: 5}).addTo(map);
 
             // Zoom the map to the route
             map.fitBounds(generatedRouteLayer.getBounds());
-            
+
+            // Show route details
+            const detailsDiv = document.getElementById('details-content');
+            detailsDiv.innerHTML = `<b>Distance:</b> ${result.distance_km} km<br>
+                <b>Stops:</b> ${result.num_stops}<br>
+                <b>Estimated Travel Time:</b> ${result.travel_time}`;
+
+            // Scroll to details panel for visibility
+            document.getElementById('route-details').scrollIntoView({behavior: 'smooth'});
             document.getElementById('generate-route').textContent = 'Generate Suggested Route';
         })
         .catch(error => {
@@ -191,5 +212,68 @@
 
 </script>
 
+</body>
+</html> -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Delhi Bus Routing</title>
+    <style>
+        body { font-family: Arial, sans-serif; }
+        #tabs button { margin-right: 10px; }
+        #busesTab { margin-top: 20px; }
+        #busList { list-style: none; padding: 0; }
+        #busList li { margin-bottom: 8px; }
+    </style>
+</head>
+<body>
+    <div id="tabs">
+        <button onclick="showTab('map')">Map</button>
+        <button onclick="showTab('buses')">Bus Details</button>
+    </div>
+    <div id="mapTab">
+        <!-- Your existing map and controls go here -->
+        <h2>Delhi Map & Routing</h2>
+        <!-- ...existing map code... -->
+    </div>
+    <div id="busesTab" style="display:none;">
+        <h2>Bus Allocations</h2>
+        <button onclick="addBusesPrompt()">Add Buses</button>
+        <ul id="busList"></ul>
+    </div>
+    <script>
+    function showTab(tab) {
+        document.getElementById('mapTab').style.display = tab === 'map' ? '' : 'none';
+        document.getElementById('busesTab').style.display = tab === 'buses' ? '' : 'none';
+        if(tab === 'buses') fetchBuses();
+    }
+    function fetchBuses() {
+        fetch('/api/buses').then(r=>r.json()).then(data=>{
+            const ul = document.getElementById('busList');
+            ul.innerHTML = '';
+            if (data.buses.length === 0) {
+                ul.innerHTML = '<li>No buses allocated yet.</li>';
+            } else {
+                data.buses.forEach(bus=>{
+                    ul.innerHTML += `<li>
+                        <b>Bus #${bus.bus_id}</b>: Route ${bus.route_id} 
+                        (POI ${bus.start_poi_id} → ${bus.end_poi_id}) 
+                        at <b>${bus.departure_time}</b>
+                    </li>`;
+                });
+            }
+        });
+    }
+    function addBusesPrompt() {
+        const n = prompt('How many buses to add?');
+        if(!n || isNaN(n) || n <= 0) return;
+        fetch('/api/add_buses', {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({num_buses: n})
+        }).then(()=>fetchBuses());
+    }
+    </script>
 </body>
 </html>
